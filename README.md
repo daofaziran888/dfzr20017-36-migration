@@ -75,3 +75,82 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 节庆时间迁移与活动时段换版单
+
+民俗节庆的「时间安排」是自由文本，跨地展演无法直接核对开始/结束。本平台在通用工作台之外
+新增了**节庆时段换版单**工作台（前端导航「节庆时段换版单」，路由 `/festival-time`；
+后端领域代码在 `app/timekit.py`、`app/schedule_store.py`、`app/services/festival_migration.py`，
+接口在 `app/routers/festival_time.py`）。
+
+### 数据格式
+
+可辨认的旧时间按**举办地时区**解释，原文始终保留（`raw_text` / 节庆行的「时间安排」不动），
+新格式时段同时给出场地本地偏移与 UTC 起止：
+
+```json
+{
+  "format": "festival-session/v2",
+  "venue": "新疆喀什古城东门广场",
+  "venue_tz": "Asia/Urumqi",
+  "utc_offset": "+06:00",
+  "start_local": "2026-10-03T20:00:00+06:00",
+  "end_local": "2026-10-04T00:30:00+06:00",
+  "start_utc": "2026-10-03T14:00:00Z",
+  "end_utc": "2026-10-03T18:30:00Z",
+  "crosses_midnight": true,
+  "occupied_dates": ["2026-10-03", "2026-10-04"]
+}
+```
+
+- 场地由「举办地点」关键词辨别（国内城市/场馆与港澳台、常用境外城市）；辨别不出时区、
+  缺少具体日期（如只写「周末」）或缺少结束时刻的记录进入**待补**，只出回执与待补换版单，
+  **不会猜测时段**。
+- 跨午夜区间结束日顺延一天，`occupied_dates` 同时覆盖首尾日期；档期按日查询
+  `GET /api/festival-time/schedule?date=YYYY-MM-DD` 会在次日查到该时段。
+- 同一原记录重复迁移幂等：返回同一 `RCV-` 回执与同一 `SES-` 时段，不重复占用档期。
+- 状态进入「已确认」时写不可变**办结回执**（`CJ-`），保留确认当时从旧文本采用的日期；
+  之后的迁移/回滚都不会改写它。
+- 旧工作台与新版部署并行提交的每次申请都落 `APP-` 记录（含 channel），同一节庆键下
+  按「新版结构化时段 > 迁移解析时段 > 旧文本解析时段」消解，相同 UTC 指纹合并为同一个时段，
+  因此**两次申请可追溯、实际生效时段只有一个**；时间确实冲突时换版单标记 conflict 并保留候选。
+- 回滚展示（`POST /api/festival-time/rollback` 或 `GET /api/festival-time/rollback-view`）
+  只是切换/返回旧版自由文本视图与新版时段的并排投影，**不删除任何新办时段、换版单或申请**。
+
+### 展演核对闸门
+
+展演活动登记时可在「换版单号」字段关联 `HBB-` 换版单（待补也可登记为草稿/排演草案）。
+把活动推进到「已确认」（`策划活动`）前，`ExhibitionService` 强制校验换版单已被本活动
+**消费核对**：
+
+1. `POST /api/exhibition/{id}/consume-sheet`，body `{"sheet_no": "HBB-0001"}`
+   （或 `POST /api/festival-time/sheets/HBB-0001/consume`，可带 `exhibition_id`）；
+   服务端生成跨地日期核对表（场地日期 vs `Asia/Shanghai` 日期 vs UTC）并登记消费。
+2. 之后 `POST /api/exhibition/{id}/actions {"action":"策划活动"}` 才会成功；
+   换版单待补或未消费时返回 `ok:false` 且活动保持「草稿」，不能据猜测档期发送确认。
+
+前端展演工作台每行有「核对换版单」按钮，弹窗录入换版单号即可完成消费。
+
+### 主要接口
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `POST /api/festival-time/migrate` | 迁移全部节庆；body 带 `source_id` 迁移单条（别名 `/api/festival/migrate`、`/api/festival-time/festival/{id}/migrate`、`/api/festival/{id}/migrate`） |
+| `POST /api/festival/{id}/actions` `{"action":"迁移时段"}` | 旧工作台动作入口，幂等迁移并在响应行上带回执/换版单号（动作别名：迁移时间/执行迁移/时段迁移/迁移） |
+| `GET /api/festival-time/receipts` | 迁移回执（可按 status/source_module 过滤） |
+| `GET /api/festival-time/sessions`、`/sessions/{id}` | 新格式时段（可按 festival_key/date/venue_tz 过滤） |
+| `GET /api/festival-time/schedule?date=` | 某场地本地日期的档期占用（跨午夜含次日） |
+| `GET /api/festival-time/sheets`、`/sheets/{no}` | 换版单列表/详情（含跨地核对、申请、消费记录） |
+| `GET /api/festival-time/sheets/{no}/cross-check` | 只做跨地日期预核对 |
+| `POST /api/festival-time/sheets/{no}/consume` | 消费换版单（别名 version-sheets/change-sheets/verify/check） |
+| `POST /api/exhibition/{id}/consume-sheet` | 展演活动绑定并消费换版单 |
+| `POST /api/festival-time/applications` | 登记并行申请（`channel`: old_workbench/new_deployment/manual；可给 `raw_text` 或结构化 `slot`），返回申请、消解后的换版单与唯一生效时段 |
+| `GET /api/festival-time/applications?festival_key=` | 申请追溯 |
+| `GET /api/festival-time/completion-receipts` | 办结回执（保留原采用日期） |
+| `GET /api/festival-time/overview` | 迁移/待补/换版单/申请/回执汇总 |
+| `GET /api/festival-time/rollback-view`、`POST /api/festival-time/rollback`、`POST /api/festival-time/display-mode` | 回滚展示与视图模式（new/legacy/parallel），只读保留新数据 |
+
+测试：`cd backend && .venv/bin/python -m pytest tests/ -q`（含
+`tests/test_festival_time.py`，覆盖解析、迁移幂等、待补、跨午夜、办结回执、并行申请、
+消费闸门、回滚与全部 HTTP 别名）。
+

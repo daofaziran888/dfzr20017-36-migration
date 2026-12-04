@@ -60,6 +60,15 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'exhibition'"
+              class="link sheet-link"
+              type="button"
+              :data-testid="`consume-sheet-${row.id}`"
+              @click="openSheetModal(row)"
+            >
+              核对换版单
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -86,6 +95,27 @@
       </form>
     </div>
 
+    <div v-if="showSheetModal" class="modal-backdrop" data-testid="sheet-modal">
+      <form class="modal" @submit.prevent="submitSheetConsume">
+        <h3>消费活动时段换版单 · 核对跨地日期</h3>
+        <p class="page-desc">
+          展演活动「{{ sheetRow?.['活动名称'] }}」（#{{ sheetRow?.id }}）确认前，
+          必须消费换版单核对场地时区与起止时刻；待补换版单不能用于确认。
+        </p>
+        <label class="create-field">
+          <span>换版单编号</span>
+          <input v-model="sheetNo" data-testid="sheet-no-input" placeholder="如 HBB-0001" required />
+        </label>
+        <p v-if="sheetModalMessage" class="error-text" data-testid="sheet-modal-message">{{ sheetModalMessage }}</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showSheetModal = false">取消</button>
+          <button class="btn primary" data-testid="submit-sheet-consume" type="submit" :disabled="sheetConsuming">
+            {{ sheetConsuming ? '核对中…' : '消费并核对' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -103,6 +133,7 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
+import { festivalTimeApi } from '@/api/festival-time'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -173,6 +204,37 @@ async function runAction(action: string, row: EntryRow) {
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+// 展演活动：消费活动时段换版单，核对跨地日期后才允许确认
+const showSheetModal = ref(false)
+const sheetConsuming = ref(false)
+const sheetRow = ref<EntryRow | null>(null)
+const sheetNo = ref('')
+const sheetModalMessage = ref('')
+
+function openSheetModal(row: EntryRow) {
+  sheetRow.value = row
+  sheetNo.value = String(row['换版单号'] ?? row['sheet_no'] ?? '')
+  sheetModalMessage.value = ''
+  showSheetModal.value = true
+}
+
+async function submitSheetConsume() {
+  if (!sheetRow.value || !sheetNo.value.trim()) return
+  sheetConsuming.value = true
+  sheetModalMessage.value = ''
+  try {
+    const result = await festivalTimeApi.consumeForExhibition(Number(sheetRow.value.id), sheetNo.value.trim())
+    if (!result.ok) throw new Error(result.message)
+    showSheetModal.value = false
+    errorMessage.value = ''
+    await reload()
+  } catch (error) {
+    sheetModalMessage.value = error instanceof Error ? error.message : '换版单核对失败'
+  } finally {
+    sheetConsuming.value = false
   }
 }
 

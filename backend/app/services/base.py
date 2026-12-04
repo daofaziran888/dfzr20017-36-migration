@@ -86,6 +86,12 @@ class BaseModuleService:
         entry["status"] = target
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
+        if target == "已确认":
+            # 办结回执不可变：保留确认当时采用的日期原文（节庆取「时间安排」、
+            # 展演取「举办时间」），切换迁移前后都各留一份。
+            from app.services.festival_migration import schedule_service
+
+            schedule_service.record_completion(self.MODULE, entry, action)
         return entry, f"{self.ENTITY}已{action}"
 
     def domain_snapshot(self) -> dict[str, Any]:

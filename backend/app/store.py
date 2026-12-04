@@ -45,6 +45,18 @@ class Store:
             finally:
                 self.active.reset(token)
 
+    @contextmanager
+    def transaction(self):
+        """跨表领域事务：持有 BEGIN IMMEDIATE 写锁，并把连接挂到 active 上下文，
+        使领域仓库（节庆时段迁移等）的 SQL 写入与调用方事务共用同一连接、一同提交。"""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            token = self.active.set((db, "_domain", None))
+            try:
+                yield db
+            finally:
+                self.active.reset(token)
+
     @staticmethod
     def read(db, module):
         row = db.execute(
